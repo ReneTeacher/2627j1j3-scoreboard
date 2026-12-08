@@ -80,9 +80,7 @@ td.cell.na{background:var(--na);color:var(--na-ink);font-weight:400}
     <div class="tabs" id="tabs"></div>
     <div class="summary" id="summary"></div>
     <div class="spacer"></div>
-    <button class="btn primary" id="copy">複製表格</button>
-    <button class="btn" id="copyScore">複製純分數</button>
-    <div class="hint">全部已統一 100 分制 · 點擊格仔可直接改分 · 改動只存喺你本機</div>
+    <div class="hint">100 分制 · 點格仔改分 · 拖選後按 ⌘C / Ctrl+C 複製</div>
   </div>
   <div class="wrap"><table id="tbl"></table></div>
 </div>
@@ -210,6 +208,30 @@ function renderTable(lv){
 }
 
 // ---- inline editing ----
+// single click selects the whole value (type to replace); drag leaves selection to the browser
+let _mdPos = null, _dragging = false;
+document.addEventListener('mousedown', function(e){
+  const td = e.target && e.target.closest ? e.target.closest('td.cell') : null;
+  if (!td) return;
+  _mdPos = {x: e.clientX, y: e.clientY};
+  _dragging = false;
+});
+document.addEventListener('mousemove', function(e){
+  if (!_mdPos) return;
+  if (Math.abs(e.clientX - _mdPos.x) > 4 || Math.abs(e.clientY - _mdPos.y) > 4) _dragging = true;
+});
+document.addEventListener('mouseup', function(e){
+  const td = e.target && e.target.closest ? e.target.closest('td.cell') : null;
+  if (!_dragging && td){
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(td);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  _mdPos = null;
+  _dragging = false;
+});
 document.addEventListener('focusout', function(e){
   const td = e.target;
   if (!td.classList || !td.classList.contains('cell')) return;
@@ -238,41 +260,49 @@ function commitCell(td){
   if (val === null) td.textContent = '—';
 }
 
-// ---- copy as TSV ----
-function buildTSV(scoreOnly){
-  const m = DATA[CUR];
-  const qs = m.quizzes;
-  const rows = [];
-  const hdr = [];
-  if (!scoreOnly){ hdr.push('班別','學號','姓名','走班'); }
-  qs.forEach(q=>hdr.push(q.label));
-  rows.push(hdr.join('\t'));
-  document.querySelectorAll('#tbl tbody tr').forEach(tr=>{
-    const cells = Array.from(tr.querySelectorAll('td'));
-    const sc = cells.slice(4).map(td=>{ const t=td.textContent.trim(); return t==='—'?'':t; });
-    if (!scoreOnly){
-      const id = cells.slice(0,4).map(td=>td.textContent.trim());
-      rows.push(id.concat(sc).join('\t'));
-    } else {
-      rows.push(sc.join('\t'));
-    }
+// ---- native drag-select + copy (like Google Sheets) ----
+function copySelection(e){
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !sel.toString().trim()) return false;
+  const range = sel.getRangeAt(0);
+  const tbl = document.getElementById('tbl');
+  if (!tbl || !tbl.contains(range.commonAncestorContainer)) return false;
+  const tbody = tbl.querySelector('tbody');
+  const trs = Array.from(tbody.querySelectorAll('tr'));
+  const trIndexOf = new Map(trs.map((tr,i)=>[tr,i]));
+  const colIndexOf = new Map();
+  trs.forEach(tr=>Array.from(tr.querySelectorAll('td')).forEach((td,j)=>colIndexOf.set(td,j)));
+  const cells = Array.from(tbody.querySelectorAll('td')).filter(td=>range.intersectsNode(td));
+  if (!cells.length) return false;
+
+  let minR=Infinity,maxR=-Infinity,minC=Infinity,maxC=-Infinity;
+  const grid = new Map();
+  cells.forEach(td=>{
+    const ri = trIndexOf.get(td.closest('tr'));
+    const ci = colIndexOf.get(td);
+    if (ri==null || ci==null) return;
+    minR=Math.min(minR,ri); maxR=Math.max(maxR,ri);
+    minC=Math.min(minC,ci); maxC=Math.max(maxC,ci);
+    if(!grid.has(ri)) grid.set(ri,{});
+    grid.get(ri)[ci] = td.textContent.trim();
   });
-  return rows.join('\n');
-}
-async function doCopy(scoreOnly){
-  const text = buildTSV(scoreOnly);
-  try{
-    await navigator.clipboard.writeText(text);
-    toast(scoreOnly ? '已複製純分數' : '已複製表格（可貼去 Excel / Google Sheet）');
-  }catch(e){
-    const ta = document.createElement('textarea');
-    ta.value = text; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); document.body.removeChild(ta);
-    toast('已複製');
+  const lines=[];
+  for(let ri=minR;ri<=maxR;ri++){
+    const row=[];
+    for(let ci=minC;ci<=maxC;ci++){
+      row.push((grid.get(ri)||{})[ci] ?? '');
+    }
+    lines.push(row.join('\t'));
   }
+  try{
+    e.clipboardData.setData('text/plain', lines.join('\n'));
+    e.preventDefault();
+    toast('已複製所選範圍');
+    return true;
+  }catch(err){ return false; }
 }
-document.getElementById('copy').addEventListener('click', ()=>doCopy(false));
-document.getElementById('copyScore').addEventListener('click', ()=>doCopy(true));
+document.addEventListener('copy', copySelection);
+
 </script>
 </body>
 </html>
